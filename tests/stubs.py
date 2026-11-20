@@ -8,8 +8,7 @@ from threading import RLock
 import numpy as np
 
 from context import make_context
-from psibehavior.paradigms.api import NAFCTrialManager
-from psibehavior.paradigms.behavior_nafc_plugin import NAFCTrialScore
+from psibehavior.paradigms.api import NAFCTrialManager, TrialScore
 from legacy_nafc import LegacyNAFCTrialManager
 
 
@@ -56,9 +55,15 @@ class FakeOutput:
 
 class StubController:
     '''
-    Minimal controller for exercising a trial manager on its own.
+    Minimal controller for exercising a trial manager on its own. Use
+    `prepare` and `start` to prepare and start trials the way BehaviorPlugin
+    does.
     '''
-    scores = NAFCTrialScore
+    #: Read by LegacyNAFCTrialManager only, as are `N_response`,
+    #: `_remind_requested` (also kept for `prepare` and `start`, as
+    #: BehaviorPlugin keeps it) and `trial_state_str`. Current trial managers
+    #: get only the context, clock and output from the controller.
+    scores = TrialScore
 
     def __init__(self, N_response=1, manager_path='stubs.ToyManager',
                  prefix='', manager_kwargs=None, **settings):
@@ -69,6 +74,14 @@ class StubController:
         self.trial_state_str = ''
         self.output = FakeOutput()
         self.ts = 0.0
+
+    def manager(self, manager_class=None, **kw):
+        '''
+        Create a trial manager the way `configure_trial_manager` does.
+        '''
+        if manager_class is None:
+            manager_class = ToyManager
+        return manager_class(self, N_response=self.N_response, **kw)
 
     def get_ts(self):
         return self.ts
@@ -92,8 +105,8 @@ class ToyMixin:
          'group_name': 'toy'},
     ] + NAFCTrialManager.default_parameters
 
-    def __init__(self, controller, prefix='', seed=0):
-        super().__init__(controller, prefix)
+    def __init__(self, controller, prefix='', seed=0, *, N_response):
+        super().__init__(controller, prefix, N_response=N_response)
         self.output = controller.get_output('output_1')
         self.rng = np.random.default_rng(seed)
         self.next_stim_calls = 0
@@ -144,20 +157,44 @@ class Subject:
 
     def respond(self, trial_type):
         if self.rng.uniform() < self.p_early:
-            return 'early_np', NAFCTrialScore.invalid
+            return 'early_np', TrialScore.invalid
         correct = self.rng.uniform() < self.p_correct
         if self.N_response == 1:
             if trial_type == 'target':
                 if correct:
-                    return 'resp_1', NAFCTrialScore.correct
-                return 'no_response', NAFCTrialScore.invalid
+                    return 'resp_1', TrialScore.correct
+                return 'no_response', TrialScore.invalid
             if correct:
-                return 'no_response', NAFCTrialScore.correct
-            return 'resp_1', NAFCTrialScore.incorrect
+                return 'no_response', TrialScore.correct
+            return 'resp_1', TrialScore.incorrect
         correct_side = 1 if trial_type == 'reference' else 2
         side = correct_side if correct else 3 - correct_side
-        score = NAFCTrialScore.correct if correct else NAFCTrialScore.incorrect
+        score = TrialScore.correct if correct else TrialScore.incorrect
         return f'resp_{side}', score
+
+
+def prepare(manager):
+    '''
+    Prepare a trial the way BehaviorPlugin does, passing on the controller's
+    remind request. Returns the trial's conditions.
+    '''
+    controller = manager.controller
+    if isinstance(manager, LegacyNAFCTrialManager):
+        # Reads (and clears) the controller's remind request itself.
+        return manager.prepare_trial()
+    manager.prepare_trial(remind_requested=controller._remind_requested)
+    return manager.conditions
+
+
+def start(manager, delay=0):
+    '''
+    Start the prepared trial the way BehaviorPlugin does, clearing the
+    controller's remind request once the remind trial starts.
+    '''
+    ts = manager.start_trial(delay)
+    if getattr(manager, 'fulfills_remind_request', False):
+        manager.controller._remind_requested = False
+    return ts
 
 
 def run_trial(manager, subject, extra_prepares=0, between_prepares=None,
@@ -174,18 +211,18 @@ def run_trial(manager, subject, extra_prepares=0, between_prepares=None,
     controller = manager.controller
     if before_prepare is not None:
         before_prepare(controller)
-    conditions = manager.prepare_trial()
+    conditions = prepare(manager)
     for i in range(extra_prepares):
         if between_prepares is not None:
             between_prepares(i)
-        conditions = manager.prepare_trial()
+        conditions = prepare(manager)
     trial_type = controller.context.get_value('trial_type')
-    manager.start_trial(0.5)
+    start(manager, 0.5)
     if during_trial is not None:
         during_trial(controller)
     response, score = subject.respond(trial_type)
     info = {'response': response, 'score': score.name}
-    if score == NAFCTrialScore.invalid:
+    if score == TrialScore.invalid:
         manager.end_trial()
     manager.trial_complete(response, score, info)
     row = {**info, **controller.context.get_values()}

@@ -2,8 +2,46 @@ import logging
 log = logging.getLogger(__name__)
 
 from dataclasses import dataclass
+import enum
 
 import numpy as np
+
+
+class TrialScore(enum.Enum):
+    '''
+    Defines the different types of scores for each trial in a behavioral
+    experiment
+    '''
+    invalid = 0
+    incorrect = 1
+    correct = 2
+
+
+@dataclass
+class TrialOutcome:
+    '''
+    How the trial manager scored a response (see
+    `BaseTrialManager.score_response`), and what the plugin does next.
+    '''
+    #: Passed to `trial_complete` (e.g., to decide whether to repeat the
+    #: trial). The trial log gets its name if it is an enum member, otherwise
+    #: the score itself. `trial_complete` can log something else.
+    score: object
+
+    #: The trial log's `correct` column.
+    correct: bool
+
+    #: True to reward the response (at the port the animal answered).
+    reward: bool = False
+
+    #: Length of the timeout that follows (s). 0 for none. It runs once the
+    #: animal leaves the response port (or the nose-poke), and restarts if
+    #: the animal returns to a response port during it.
+    timeout: float = 0
+
+    #: True to stop the stimulus at once (e.g., when the animal withdrew from
+    #: the nose-poke early).
+    stop_stim: bool = False
 
 
 class BaseTrialManager:
@@ -37,11 +75,34 @@ class BaseTrialManager:
         '''
         return cls.default_parameters
 
-    def __init__(self, controller, prefix=''):
+    #: Scores used by the default `score_response`.
+    scores = TrialScore
+
+    def __init__(self, controller, prefix='', *, N_response):
+        '''
+        `controller` provides the context, the clock (`get_ts`) and the
+        outputs. `N_response` is the number of response ports (1 for go/nogo,
+        2 or more for N-AFC).
+        '''
         self.controller = controller
         self.context = controller.context
         self.prefix = prefix
+        self.N_response = N_response
         self.trial_number = 0
+
+        #: Conditions of the prepared (or current) trial: the ports scored as
+        #: correct, the ports rewarded and the ports followed by a timeout.
+        #: Port 0 is a nose-poke and -1 is no response. Used by the default
+        #: `score_response` and `training_reward_port`.
+        self.conditions = None
+
+        #: Description of the prepared (or current) trial for the status bar.
+        self.state_str = ''
+
+        #: True if the prepared trial is the remind trial the user requested
+        #: (see `prepare_trial`). The plugin clears the request once this
+        #: trial starts.
+        self.fulfills_remind_request = False
 
     def get_value(self, value_name, *args, **kw):
         '''
@@ -49,8 +110,26 @@ class BaseTrialManager:
         '''
         return self.context.get_value(f'{self.prefix}{value_name}', *args, **kw)
 
-    def prepare_trial(self):
+    def training_reward_port(self):
         '''
+        The port to reward when the response window opens in training mode,
+        or None for no reward. The default is the rewarded port if there is
+        exactly one.
+        '''
+        reward_condition = self.conditions[1]
+        if len(reward_condition) == 1:
+            return reward_condition[0]
+        return None
+
+    def prepare_trial(self, remind_requested=False):
+        '''
+        Prepare the next trial and set `conditions`, `state_str` and
+        `fulfills_remind_request`.
+
+        `remind_requested` is True if the user requested a remind trial that
+        has not been presented yet. It stays True (and the trial may be
+        prepared again) until a trial with `fulfills_remind_request` starts.
+
         Subclasses are responsible for setting 'trial_type' and 'trial_subtype'
         in the context, e.g.:
 
@@ -67,16 +146,62 @@ class BaseTrialManager:
         that tracks the trial sequence should be updated in `trial_complete`,
         not here.
 
-        Returns
-        -------
-        int : correct response port
-            If greater than 0, indicates response port that is rewarded
-            (response ports are numbered starting at 1). If 0, this indicates
-            this is a nogo trial (i.e., no reward). If -1, indicates any
-            response port recieves a reward. For go/nogo experiments, there is
-            only one response port which will be numbered 1.
+        A subclass that overrides both `score_response` and
+        `training_reward_port` need not set `conditions`.
         '''
         raise NotImplementedError
+
+    def score_response(self, response, side):
+        '''
+        Score the animal's response to the trial in progress.
+
+        Parameters
+        ----------
+        response : {'port', 'np', 'no_response', 'early_np'}
+            What the animal did: answered at a response port, nose-poked again
+            during the response window, did not respond before the response
+            window closed, or withdrew from the nose-poke before the response
+            window opened.
+        side : int or None
+            The port answered (numbered from 1) for 'port', 0 for 'np' and
+            None otherwise.
+
+        Returns
+        -------
+        outcome : TrialOutcome or None
+            None to ignore the response (the trial goes on). Only a 'port' or
+            'np' response can be ignored.
+
+        The default scores by `conditions`. A nose-poke counts as port 0 and
+        no response as port -1. No response is invalid unless -1 is a correct
+        response, and an early withdrawal is always invalid. The stimulus
+        stops on an invalid trial. An early withdrawal is followed by a
+        timeout of `early_np_to_duration`.
+        '''
+        scores = self.scores
+        response_condition, reward_condition, timeout_condition = \
+            self.conditions
+        if response == 'early_np':
+            return TrialOutcome(
+                scores.invalid, False,
+                timeout=self.context.get_value('early_np_to_duration'),
+                stop_stim=True)
+        if response == 'no_response':
+            if -1 in response_condition:
+                # E.g., a nogo trial, where the animal is correct to withhold.
+                return TrialOutcome(scores.correct, True)
+            return TrialOutcome(scores.invalid, False, stop_stim=True)
+        correct = side in response_condition
+        if side in timeout_condition:
+            timeout = self.context.get_value('to_duration')
+        else:
+            timeout = 0
+        return TrialOutcome(
+            scores.correct if correct else scores.incorrect,
+            correct,
+            reward=side in reward_condition,
+            timeout=timeout,
+        )
 
     def start_trial(self, delay):
         raise NotImplementedError
@@ -148,8 +273,8 @@ class NAFCTrialManager(BaseTrialManager):
         },
     ]
 
-    def __init__(self, controller, prefix=''):
-        super().__init__(controller, prefix)
+    def __init__(self, controller, prefix='', *, N_response):
+        super().__init__(controller, prefix, N_response=N_response)
         self.prior_response = None
         self.prior_score = None
         self.rng = np.random.default_rng()
@@ -172,7 +297,7 @@ class NAFCTrialManager(BaseTrialManager):
     ############################################################################
     # Trial lifecycle
     ############################################################################
-    def prepare_trial(self):
+    def prepare_trial(self, remind_requested=False):
         '''
         Prepare the next trial, or reuse the prepared trial if nothing it
         depends on has changed.
@@ -185,17 +310,18 @@ class NAFCTrialManager(BaseTrialManager):
         if self._played is not None:
             # The plugin never prepares while a trial is in progress. If it
             # did, planning would overwrite the context values (and status
-            # line) of the trial that is playing.
+            # line) and the conditions of the trial that is playing.
             log.error('Cannot prepare a trial while a trial is in progress')
-            return self.get_conditions(self._played.stim)
+            return
 
-        remind_requested = bool(self.controller._remind_requested)
+        remind_requested = bool(remind_requested)
         key = (self._snapshot(), remind_requested, self.trial_number)
 
         old = self._pending
         if old is not None and old.key == key:
             log.info('Reusing prepared trial')
-            return self._activate(old)
+            self._activate(old)
+            return
 
         # Build the new trial before discarding the old one. If planning
         # fails (e.g., an invalid stimulus parameter), the old trial is left
@@ -213,7 +339,7 @@ class NAFCTrialManager(BaseTrialManager):
                                 source=source)
         self._pending = pending
         self.current_stim = stim
-        return self._activate(pending)
+        self._activate(pending)
 
     def start_trial(self, delay):
         if self._played is not None:
@@ -228,11 +354,6 @@ class NAFCTrialManager(BaseTrialManager):
         pending.started = True
         self._played = pending
         self.waveform = pending.waveform
-        if pending.source == 'user_remind':
-            # Clear the request once the remind trial actually starts. If it
-            # were cleared when the trial was prepared, a re-prepare (e.g.,
-            # Apply) before the trial starts would lose the request.
-            self.controller._remind_requested = False
         return ts
 
     def end_trial(self, delay=0):
@@ -311,7 +432,7 @@ class NAFCTrialManager(BaseTrialManager):
         n_remind = self.get_value('remind_trials')
         n_warmup = self.get_value('warmup_trials')
         max_reference = self.get_value('max_reference')
-        correct = self.controller.scores.correct
+        correct = self.scores.correct
 
         if self.trial_number < n_remind:
             # String of consecutive easy target trials at beginning to get
@@ -366,9 +487,9 @@ class NAFCTrialManager(BaseTrialManager):
         # clears values set in the context, so a reused trial must be written
         # again.
         self.context.set_values(trial.stim)
-        conditions = self.get_conditions(trial.stim)
-        self.controller.trial_state_str = self.get_trial_state_str(trial.stim)
-        return conditions
+        self.conditions = self.get_conditions(trial.stim)
+        self.state_str = self.get_trial_state_str(trial.stim)
+        self.fulfills_remind_request = trial.source == 'user_remind'
 
     ############################################################################
     # Conditions
@@ -381,13 +502,13 @@ class NAFCTrialManager(BaseTrialManager):
         return f'{trial_info}, {stim_info}'
 
     def get_conditions(self, stim):
-        if self.controller.N_response == 2:
+        if self.N_response == 2:
             side = 1 if stim['trial_type'] == 'reference' else 2
             response_condition = [side]
             reward_condition = [side]
             timeout_condition = [1, 2]
             timeout_condition.remove(side)
-        elif self.controller.N_response == 1:
+        elif self.N_response == 1:
             if stim['trial_type'] == 'reference':
                 response_condition = [-1, 0]
                 reward_condition = []

@@ -3,7 +3,8 @@ Verbatim copy of NAFCTrialManager as of commit db7952e (before M0 hardening).
 
 Used only by the golden test that checks the hardened NAFCTrialManager
 produces identical trial sequences when no trial is re-prepared. Do not
-modify.
+modify its logic. Only the constructor has been changed, to match
+BaseTrialManager's (which now takes `N_response`).
 '''
 import numpy as np
 
@@ -47,8 +48,8 @@ class LegacyNAFCTrialManager(BaseTrialManager):
         },
     ]
 
-    def __init__(self, controller, prefix=''):
-        super().__init__(controller, prefix)
+    def __init__(self, controller, prefix='', *, N_response):
+        super().__init__(controller, prefix, N_response=N_response)
         self.prior_response = None
         self.prior_score = None
         self.rng = np.random.default_rng()

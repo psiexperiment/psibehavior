@@ -53,6 +53,9 @@ provide a response, it is recorded as a `no_response` in the trial log file.
 
 * **Timeout duration** - Duration of timeout.
 
+* **Early NP timeout duration** - Duration of the timeout after the animal
+withdraws from the nose-poke during the hold period (`early_np`). 0 for none.
+
 * **Intertrial interval** - Minimum duration between the end of one trial and
 the start of the next trial. The end of the trial is defined as the time at
 which the response period elapses, the animal provides a correct response, or
@@ -64,6 +67,38 @@ duration.
 
 The trial log includes `reward_delivered`, which indicates whether a reward
 was actually dispensed on that trial.
+
+The event log has a start and an end for every state of the trial (e.g.,
+`hold_start` and `hold_duration_elapsed`), even when the state lasts 0 s.
+
+### Trial managers
+
+The trial manager chooses each trial and scores the animal's response. It is
+created with the number of response ports (`N_response`) and gets only the
+context, the clock and the outputs from the plugin. Everything about the trial
+stays with the trial manager:
+
+* **Conditions** - `prepare_trial` sets `conditions`: the ports scored as
+correct, the ports rewarded and the ports followed by a timeout (port 0 is a
+nose-poke and -1 is no response).
+
+* **Scoring** - `score_response` scores each response: whether it is correct,
+whether it is rewarded, which timeout follows (if any) and whether the
+stimulus stops. It can also ignore a response, in which case the trial goes
+on. The default scores by `conditions`. A trial manager with its own scores
+(e.g., hit and false alarm) can log them its own way in `trial_complete`;
+otherwise the trial log gets the score's name.
+
+* **Training mode** - `training_reward_port` gives the port rewarded when the
+response window opens (by default, the rewarded port if there is only one).
+
+* **Remind requests** - The plugin keeps the user's request for a remind trial
+and passes it to `prepare_trial`. The trial manager sets
+`fulfills_remind_request` if the prepared trial is that remind trial, and the
+plugin clears the request once that trial starts.
+
+* **Status line** - `prepare_trial` sets `state_str`, which the plugin shows
+in the status bar.
 
 ### Toolbar controls
 

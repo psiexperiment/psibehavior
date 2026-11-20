@@ -1,0 +1,55 @@
+# Changelog
+
+Changes to what the paradigms do (what the animal gets, what is played, what
+is saved), so that data from before and after a change can be told apart, and
+changes to the API that paradigms built on psibehavior (e.g., abts, psilbhb)
+use. Other code-only changes are not listed.
+
+## Unreleased
+
+### Behavior
+
+- **Timeout after an early nose-poke withdrawal.** The new *Early NP timeout
+  duration* (`early_np_to_duration`) sets the length of a timeout after the
+  animal withdraws from the nose-poke during the hold period (`early_np`). It
+  defaults to 0 (no timeout), so sessions that do not set it run as before.
+- **A trial's timeout is the length in effect for the trial.** When Apply was
+  clicked during a trial, the changes are applied once the trial ends, after
+  its result is logged. The timeout after that trial used the new
+  `to_duration`, while the trial log recorded the old one. It now uses the
+  length recorded with the trial, including when it restarts because the
+  animal returned to a response port.
+
+### Event log
+
+- **Every state logs its start and end.** A state that lasts 0 s (e.g., a
+  hold duration of 0, or an intertrial interval of 0) logged neither, so the
+  event log had no `hold_start` and `hold_duration_elapsed` rows (or
+  `iti_start` and `iti_duration_elapsed` rows). They are now logged, at the
+  same time.
+- **`response_end` is logged once when the animal does not respond.** It was
+  logged twice when the response window ended without a response.
+
+### API
+
+- **The trial manager scores responses.** `BaseTrialManager.score_response`
+  returns a `TrialOutcome` (score, whether it is correct, whether it is
+  rewarded, the timeout length and whether the stimulus stops), or None to
+  ignore the response. The default scores as the plugin did.
+- **The trial manager keeps the trial's conditions.** `prepare_trial` sets
+  `conditions` instead of returning them, and the plugin no longer has
+  `response_condition`, `reward_condition` or `timeout_condition`. In
+  training mode, the plugin rewards the port `training_reward_port` gives.
+- **`NAFCTrialScore` is now `TrialScore`**, imported from
+  `psibehavior.paradigms.api`. It is the trial manager's `scores`; the plugin
+  no longer has `scores`. Trial logs are unchanged (they record the score's
+  name, e.g., `correct`).
+- **Trial managers are created with `N_response`** (a required keyword
+  argument), rather than reading it from the plugin.
+- **Remind requests and the status line go through the plugin.** The plugin
+  passes the remind request to `prepare_trial(remind_requested=...)` and
+  clears it once a trial with `fulfills_remind_request` starts. The trial
+  manager sets `state_str` rather than the plugin's `trial_state_str`.
+- **The response port event names can be changed** with
+  `response_event_prefix` (on `BehaviorPlugin` and `BehaviorManifest`). The
+  default, `resp` (e.g., `resp_1_start`), is unchanged.

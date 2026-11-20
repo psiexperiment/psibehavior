@@ -145,6 +145,14 @@ enamldef BehaviorContextItems(Extension): items:
             compact_label = 'TO'
             default = 1.0
             scope = 'arbitrary'
+        Parameter:
+            # Timeout after the animal withdraws from the nose-poke before
+            # the response window opens. 0 for none.
+            name = 'early_np_to_duration'
+            label = 'Early NP timeout duration (s)'
+            compact_label = 'TO (NP)'
+            default = 0.0
+            scope = 'arbitrary'
 
     ContextGroup:
         name = 'results'
@@ -232,8 +240,15 @@ enamldef BehaviorManifest(ControllerManifest): manifest:
     #: trial manager has no remind trials.
     attr remind_button = True
 
-    factory = lambda: BehaviorPlugin(N_response=N_response,
-                                     response_name=response_name)
+    #: Prefix of the response port events in the event log (see
+    #: `BehaviorPlugin.response_event_prefix`).
+    attr response_event_prefix = 'resp'
+
+    factory = lambda: BehaviorPlugin(
+        N_response=N_response,
+        response_name=response_name,
+        response_event_prefix=response_event_prefix,
+    )
 
     Extension:
         id = manifest.id + '.status'
@@ -404,10 +419,9 @@ enamldef BehaviorManifest(ControllerManifest): manifest:
                     text = f'Simulate {response_name} {loop_item+1}'
                     checkable = True
                     toggled ::
-                        if checked:
-                            event = getattr(controller.events, f'digital_{response_name}_{loop_item+1}_start')
-                        else:
-                            event = getattr(controller.events, f'digital_{response_name}_{loop_item+1}_end')
+                        phase = 'start' if checked else 'end'
+                        event = controller.response_event(loop_item+1, phase,
+                                                          digital=True)
                         controller.submit_event(event)
                     enabled << controller.experiment_state not in ('initialized', 'stopped')
             Action:

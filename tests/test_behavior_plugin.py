@@ -105,10 +105,10 @@ class HarnessPlugin(BehaviorPlugin):
         self.handle_event(self.events.np_end)
 
     def respond(self, side=1):
-        self.handle_event(getattr(self.events, f'resp_{side}_start'))
+        self.handle_event(self.response_event(side, 'start'))
 
     def release(self, side=1):
-        self.handle_event(getattr(self.events, f'resp_{side}_end'))
+        self.handle_event(self.response_event(side, 'end'))
 
     def start_by_poking(self):
         assert self.trial_state == S.waiting_for_np_start
@@ -122,13 +122,19 @@ class HarnessPlugin(BehaviorPlugin):
         return len(self.h_output.waveforms)
 
 
-def make_plugin(N_response=1, **settings):
+def make_plugin(N_response=1, manager_class=ToyManager, plugin_kw=None,
+                **settings):
+    '''
+    `manager_class` is a subclass of ToyManager (it has the same settings),
+    and `plugin_kw` are passed to the plugin.
+    '''
     settings.setdefault('remind_trials', 0)
     settings.setdefault('warmup_trials', 0)
-    plugin = HarnessPlugin(N_response=N_response, response_name='resp')
+    plugin = HarnessPlugin(N_response=N_response, response_name='resp',
+                           **(plugin_kw or {}))
     plugin.context = context.make_context(N_response=N_response, **settings)
     plugin.h_output = FakeOutput()
-    plugin.trial_manager = ToyManager(plugin)
+    plugin.trial_manager = manager_class(plugin, N_response=N_response)
     plugin.experiment_state = 'running'
     plugin.prepare_trial()
     return plugin
@@ -392,6 +398,31 @@ def test_reward_delivered_training_mode():
     assert 'deliver_reward_1' in plugin.h_actions
     plugin.handle_event(plugin.events.response_duration_elapsed)
     assert plugin.h_results[-1]['reward_delivered'] is True
+
+
+def test_training_mode_rewards_port_chosen_by_trial_manager():
+    class Port2Manager(ToyManager):
+        def training_reward_port(self):
+            return 2
+
+    plugin = make_plugin(N_response=2, manager_class=Port2Manager,
+                         target_probability=0, training_mode=True)
+    plugin.start_by_poking()
+    assert 'deliver_reward_2' in plugin.h_actions
+
+
+def test_training_mode_without_reward_port():
+    # A hard target (below min_reward_level) has no rewarded port.
+    plugin = make_plugin(target_probability=1, level_list=[20],
+                         training_mode=True)
+    plugin.start_by_poking()
+    assert not any(a.startswith('deliver_reward') for a in plugin.h_actions)
+
+
+def test_status_line_from_trial_manager():
+    plugin = make_plugin(target_probability=1, level_list=[60])
+    assert plugin.trial_state_str == plugin.trial_manager.state_str
+    assert plugin.trial_state_str == 'Trial 1: Target, 60 dB'
 
 
 def drain(dispatcher, timeout=30):

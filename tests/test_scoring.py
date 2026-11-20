@@ -1,21 +1,27 @@
 '''
-How BehaviorPlugin scores each response and where the state machine goes
-next (reward contact, nose-poke release, timeout or intertrial interval).
+How responses are scored (by the trial manager's `score_response`) and where
+the state machine goes next (reward contact, nose-poke release, timeout or
+intertrial interval).
 
-These pin the current behavior, so that refactoring the scoring (e.g., moving
-it into the trial manager) can be checked against it. They use the real
-plugin and a real context (see `test_behavior_plugin.HarnessPlugin`).
+Most of these pin the default scoring, which the trial manager took over from
+the plugin unchanged. The last section covers trial managers that score
+responses their own way. They use the real plugin and a real context (see
+`test_behavior_plugin.HarnessPlugin`).
 
 In go/nogo (one response port), a target is rewarded at port 1 and a
 reference is withheld from (no response, or a repoke, is correct). In 2AFC,
 references are answered at port 1 and targets at port 2.
 '''
+import enum
+
 import numpy as np
 import pytest
 
+from psibehavior.paradigms.api import TrialOutcome
 from psibehavior.paradigms.behavior_nafc_plugin import NAFCTrialState as S
 
-from test_behavior_plugin import make_plugin
+from stubs import ToyManager
+from test_behavior_plugin import change, make_plugin
 
 
 #: Settings that make every trial the given type. Level 60 is rewarded (at
@@ -138,6 +144,28 @@ def test_gonogo_false_alarm_without_timeout_duration():
     assert 'to_start' not in plugin.h_actions
     plugin.release(1)
     assert plugin.trial_state == S.waiting_for_iti
+
+
+def test_timeout_is_the_trials_when_apply_clicked_during_trial():
+    '''
+    Changes applied during a trial take effect once the trial ends, but the
+    timeout that follows it is the length in effect for the trial (and
+    logged with it).
+    '''
+    plugin = make_plugin(to_duration=1, **REFERENCE)
+    start(plugin)
+    change(plugin, to_duration=3)
+    plugin.request_apply()
+    plugin.respond(1)  # False alarm
+    assert plugin.h_results[-1]['to_duration'] == 1
+    assert plugin.context.get_value('to_duration') == 3
+    plugin.release(1)
+    assert plugin.trial_state == S.waiting_for_to
+    assert plugin.h_timers['event'][0] == 1
+    # Returning to the port restarts the same timeout.
+    plugin.respond(1)
+    plugin.release(1)
+    assert plugin.h_timers['event'][0] == 1
 
 
 def test_return_to_port_during_timeout_restarts_it():
@@ -335,7 +363,202 @@ def test_events_for_a_trial():
     plugin.fire()  # ITI
     assert plugin.h_actions == [
         'np_start', 'np_duration_elapsed', 'trial_start',
+        # The hold is 0 s, but its start and end are logged.
+        'hold_start', 'hold_duration_elapsed',
         'response_start', 'np_end', 'resp_1_start', 'deliver_reward_1',
         'response_end', 'trial_end', 'resp_1_end', 'iti_start',
         'iti_duration_elapsed', 'iti_end', 'trial_ready',
     ]
+
+
+def test_events_for_a_trial_without_iti():
+    '''
+    A state that lasts 0 s still logs its start and end.
+    '''
+    plugin = make_plugin(iti_duration=0, **TARGET)
+    start(plugin)
+    plugin.respond(1)
+    plugin.h_actions.clear()
+    plugin.release(1)
+    assert plugin.h_actions == [
+        'resp_1_end', 'iti_start', 'iti_duration_elapsed', 'iti_end',
+        'trial_ready',
+    ]
+    assert plugin.trial_state == S.waiting_for_np_start
+
+
+def test_response_end_once_when_no_response():
+    plugin = make_plugin(**TARGET)
+    start(plugin)
+    plugin.h_actions.clear()
+    plugin.fire()  # response_duration
+    assert plugin.h_actions.count('response_end') == 1
+
+
+def test_response_event_prefix():
+    '''
+    The response port events can be named differently (psilbhb names them
+    `response_1_start`). Only the event names change.
+    '''
+    plugin = make_plugin(plugin_kw={'response_event_prefix': 'response'},
+                         **TARGET)
+    assert plugin.event_map['rising', 'resp_contact_1'] == \
+        plugin.events.response_1_start
+    assert plugin.response_event(1, 'end', digital=True) == \
+        plugin.events.digital_response_1_end
+    assert not hasattr(plugin.events, 'resp_1_start')
+    start(plugin)
+    plugin.respond(1)
+    assert result(plugin) == ('resp_1', 'correct', True)
+    assert 'response_1_start' in plugin.h_actions
+
+
+################################################################################
+# Early withdrawal timeout
+################################################################################
+def test_early_withdrawal_timeout():
+    plugin = make_plugin(hold_duration=0.5, early_np_to_duration=2, **TARGET)
+    plugin.poke()
+    plugin.fire()  # np_duration
+    plugin.h_ts += 0.1
+    plugin.withdraw()
+    assert result(plugin) == ('early_np', 'invalid', False)
+    assert 'to_start' in plugin.h_actions
+    assert plugin.trial_state == S.waiting_for_to
+    assert plugin.h_timers['event'][0] == 2
+    plugin.h_actions.clear()
+    plugin.fire()  # early_np_to_duration
+    assert plugin.h_actions == ['to_duration_elapsed', 'to_end', 'iti_start']
+
+
+################################################################################
+# Trial managers that score responses their own way
+################################################################################
+class IgnoreRepokeManager(ToyManager):
+    '''
+    Ignores a nose-poke during the response window (psilbhb's 2AFC).
+    '''
+    def score_response(self, response, side):
+        if response == 'np':
+            return None
+        return super().score_response(response, side)
+
+
+def test_manager_can_ignore_a_response():
+    plugin = make_plugin(N_response=2, manager_class=IgnoreRepokeManager,
+                         **TARGET)
+    start(plugin)
+    plugin.h_ts += 0.1
+    plugin.poke()
+    assert plugin.h_results == []
+    assert plugin.trial_state == S.waiting_for_response
+    assert 'response_end' not in plugin.h_actions
+    plugin.withdraw()
+    plugin.respond(2)
+    assert result(plugin) == ('resp_2', 'correct', True)
+    assert plugin.h_results[-1]['response_side'] == 2
+
+
+class NoResponseTimeoutManager(ToyManager):
+    '''
+    No response is invalid and followed by the early withdrawal timeout
+    (psilbhb's 2AFC).
+    '''
+    def score_response(self, response, side):
+        if response == 'no_response':
+            return TrialOutcome(
+                self.scores.invalid, False,
+                timeout=self.context.get_value('early_np_to_duration'),
+                stop_stim=True)
+        return super().score_response(response, side)
+
+
+def test_timeout_restarts_with_its_own_duration():
+    plugin = make_plugin(N_response=2, manager_class=NoResponseTimeoutManager,
+                         early_np_to_duration=2, to_duration=5, **TARGET)
+    start(plugin)
+    waveform = plugin.h_output.waveforms[-1]
+    plugin.fire()  # response_duration
+    assert result(plugin) == ('no_response', 'invalid', False)
+    assert waveform.cancelled
+    assert plugin.trial_state == S.waiting_for_to
+    assert plugin.h_timers['event'][0] == 2
+    # Going to a port during the timeout restarts the same timeout.
+    plugin.respond(1)
+    plugin.release(1)
+    assert plugin.trial_state == S.waiting_for_to
+    assert plugin.h_timers['event'][0] == 2
+
+
+class GoNogoScore(enum.Enum):
+    hit = 'HIT'
+    miss = 'MISS'
+    correct_reject = 'CR'
+    false_alarm = 'FA'
+
+
+class GoNogoManager(ToyManager):
+    '''
+    Scores go/nogo trials with its own scores.
+    '''
+    def score_response(self, response, side):
+        go = self.context.get_value('trial_type') == 'target'
+        if response == 'port':
+            if go:
+                return TrialOutcome(GoNogoScore.hit, True, reward=True)
+            return TrialOutcome(GoNogoScore.false_alarm, False,
+                                timeout=self.context.get_value('to_duration'))
+        if response == 'no_response':
+            if go:
+                return TrialOutcome(GoNogoScore.miss, False)
+            return TrialOutcome(GoNogoScore.correct_reject, True)
+        return super().score_response(response, side)
+
+
+class LogValueManager(GoNogoManager):
+    '''
+    Logs the score's value rather than its name.
+    '''
+    def trial_complete(self, response, score, info):
+        super().trial_complete(response, score, info)
+        info['score'] = score.value
+
+
+@pytest.mark.parametrize('manager_class, logged', [
+    (GoNogoManager, {'hit': 'hit', 'false_alarm': 'false_alarm',
+                     'miss': 'miss', 'correct_reject': 'correct_reject'}),
+    (LogValueManager, {'hit': 'HIT', 'false_alarm': 'FA', 'miss': 'MISS',
+                       'correct_reject': 'CR'}),
+])
+def test_manager_scores(manager_class, logged):
+    plugin = make_plugin(manager_class=manager_class, **TARGET)
+    start(plugin)
+    plugin.respond(1)
+    assert result(plugin) == ('resp_1', logged['hit'], True)
+    assert plugin.h_results[-1]['correct']
+    assert 'to_start' not in plugin.h_actions
+    plugin.release(1)
+    plugin.fire()  # ITI
+
+    start(plugin)
+    plugin.fire()  # response_duration
+    assert result(plugin) == ('no_response', logged['miss'], False)
+    assert not plugin.h_results[-1]['correct']
+    plugin.fire()  # ITI
+
+    change(plugin, target_probability=0)
+    plugin.request_apply()
+    start(plugin)
+    plugin.respond(1)
+    assert result(plugin) == ('resp_1', logged['false_alarm'], False)
+    assert not plugin.h_results[-1]['correct']
+    assert 'to_start' in plugin.h_actions
+    plugin.release(1)
+    assert plugin.trial_state == S.waiting_for_to
+    plugin.fire()  # to_duration
+    plugin.fire()  # ITI
+
+    start(plugin)
+    plugin.fire()  # response_duration
+    assert result(plugin) == ('no_response', logged['correct_reject'], False)
+    assert plugin.h_results[-1]['correct']

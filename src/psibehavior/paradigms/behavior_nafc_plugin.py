@@ -10,23 +10,13 @@ import numpy as np
 
 #from psilbhb.stim.wav_set import WavSet
 from .base_behavior_plugin import (BaseBehaviorPlugin, TrialState)
-from .trial_manager_plugin import BaseTrialManager
+from .trial_manager_plugin import BaseTrialManager, TrialOutcome
 from .stim import BaseContinuousStimManager
 
 
 ################################################################################
 # Supporting
 ################################################################################
-class NAFCTrialScore(enum.Enum):
-    '''
-    Defines the different types of scores for each trial in a behavioral
-    experiment
-    '''
-    invalid = 0
-    incorrect = 1
-    correct = 2
-
-
 class NAFCTrialState(TrialState):
     '''
     Defines the possible states that the experiment can be in. We use an Enum to
@@ -118,14 +108,24 @@ class BehaviorPlugin(BaseBehaviorPlugin):
     #: psilbhb which expects to see `spout` instead of `response`.
     response_name = Str('response')
 
+    #: Prefix of the response port events, e.g., `resp_1_start` and
+    #: `digital_resp_1_start` for 'resp'. These are the names in the event
+    #: log. Included for backwards-compatibility with psilbhb, which names
+    #: them `response_1_start`.
+    response_event_prefix = Str('resp')
+
+    #: How the trial manager scored the last trial. Its timeout runs once the
+    #: animal leaves the response port or nose-poke.
+    outcome = Typed(TrialOutcome)
+
     #: Mapping of the rising/falling edges detected on digital channels to an event.
     event_map = Dict()
 
     #: True if nose-poke is active
     np_active = Bool(False)
 
-    #: String provided by the trial_manager plugin that generates a UI message
-    #: regarding the trial.
+    #: Status line about the trial: the trial manager's `state_str` for the
+    #: prepared trial, or why the trial could not be prepared.
     trial_state_str = Str('')
 
     #: Trial object. Responsible for managing the trial structure and
@@ -136,20 +136,9 @@ class BehaviorPlugin(BaseBehaviorPlugin):
     #: played throughout.
     stim_managers = List(Typed(BaseContinuousStimManager))
 
-    #: List of ports to be scored as correct when a response is detected.
-    response_condition = List()
-
-    #: List of ports to be rewarded when a response is detected.
-    reward_condition = List()
-
-    #: List of ports to trigger a timeout when a response is detected.
-    timeout_condition = List()
-
     #: This needs to be dynamically generated since the events will depend on
     #: `N_response`.
     events = Typed(enum.EnumType)
-
-    scores = NAFCTrialScore
 
     def _default_events(self):
         members = {
@@ -181,16 +170,27 @@ class BehaviorPlugin(BaseBehaviorPlugin):
             'trial_end': ('trial', 'end'),
         }
 
+        p = self.response_event_prefix
         for i in range(self.N_response):
             # The third value in the tuple is the response port the animal is
             # responding to.  The fourth value indicates whether it was manually
             # triggered by the user via the GUI (True) or by the animal (False).
-            members[f'resp_{i+1}_start'] = ('response', 'start', i+1, False)
-            members[f'resp_{i+1}_end'] = ('response', 'end', i+1, False)
-            members[f'digital_resp_{i+1}_start'] = ('response', 'start', i+1, True)
-            members[f'digital_resp_{i+1}_end'] = ('response', 'end', i+1, True)
+            members[f'{p}_{i+1}_start'] = ('response', 'start', i+1, False)
+            members[f'{p}_{i+1}_end'] = ('response', 'end', i+1, False)
+            members[f'digital_{p}_{i+1}_start'] = ('response', 'start', i+1, True)
+            members[f'digital_{p}_{i+1}_end'] = ('response', 'end', i+1, True)
 
         return BaseNAFCEvent('NAFCEvent', list(members.items()))
+
+    def response_event(self, side, phase='start', digital=False):
+        '''
+        The event for contact with (phase 'start') or release of ('end')
+        response port `side`, by the animal or, if `digital`, from the GUI.
+        '''
+        name = f'{self.response_event_prefix}_{side}_{phase}'
+        if digital:
+            name = f'digital_{name}'
+        return getattr(self.events, name)
 
     def handle_event(self, event, timestamp=None):
         if event in (self.events.np_start, self.events.digital_np_start):
@@ -271,9 +271,9 @@ class BehaviorPlugin(BaseBehaviorPlugin):
         }
         for i in range(self.N_response):
             event_map['rising', f'{self.response_name}_contact_{i+1}'] = \
-                getattr(self.events, f'resp_{i+1}_start')
+                self.response_event(i+1, 'start')
             event_map['falling', f'{self.response_name}_contact_{i+1}'] = \
-                getattr(self.events, f'resp_{i+1}_end')
+                self.response_event(i+1, 'end')
         return event_map
 
     def can_modify(self):
@@ -300,7 +300,8 @@ class BehaviorPlugin(BaseBehaviorPlugin):
 
         #: TODO: Allow for capturing additional info here.
         try:
-            conditions = self.trial_manager.prepare_trial()
+            self.trial_manager.prepare_trial(
+                remind_requested=self._remind_requested)
         except Exception as e:
             # E.g., a stimulus parameter the trial manager cannot handle. Stay
             # in `waiting_for_trial_start`, where the animal cannot start a
@@ -312,9 +313,7 @@ class BehaviorPlugin(BaseBehaviorPlugin):
                 'Unable to prepare the next trial',
                 f'{e}\n\nCorrect the settings and click Apply to try again.')
             return
-        self.response_condition, \
-            self.reward_condition, \
-            self.timeout_condition = conditions
+        self.trial_state_str = self.trial_manager.state_str
 
         # Now trigger any callbacks that are listening for the trial_ready
         # event.
@@ -382,6 +381,11 @@ class BehaviorPlugin(BaseBehaviorPlugin):
         # handle_waiting_for_np_duration to allow us to trigger this method
         # from a toolbar button for training purposes.
         ts = self.trial_manager.start_trial(target_delay)
+        if self.trial_manager.fulfills_remind_request:
+            # Clear the request once the remind trial actually starts. If it
+            # were cleared when the trial was prepared, a re-prepare (e.g.,
+            # Apply) before the trial starts would lose the request.
+            self._remind_requested = False
         self.invoke_actions('trial_start', ts)
         self.trial_info['trial_start'] = ts
         # Notify the state machine that we are now in the hold phase of trial.
@@ -402,7 +406,8 @@ class BehaviorPlugin(BaseBehaviorPlugin):
             self.trial_info['np_end'] = timestamp
             self.trial_info['response_ts'] = timestamp
             self.trial_info['response_side'] = np.nan
-            self.end_trial('early_np', self.scores.invalid)
+            outcome = self.trial_manager.score_response('early_np', None)
+            self.end_trial('early_np', outcome)
         elif event == self.events.hold_duration_elapsed:
             log.info('Hold duration over')
             self.advance_state('response', timestamp)
@@ -420,10 +425,11 @@ class BehaviorPlugin(BaseBehaviorPlugin):
         if event == self.events.response_start:
             self.trial_info['response_start'] = timestamp
             # If we are in training mode, deliver a reward preemptively
-            if self.context.get_value('training_mode') \
-                    and (len(self.reward_condition) == 1):
-                self.invoke_actions(f'deliver_reward_{self.reward_condition[0]}', timestamp)
-                self.trial_info['reward_delivered'] = True
+            if self.context.get_value('training_mode'):
+                port = self.trial_manager.training_reward_port()
+                if port is not None:
+                    self.invoke_actions(f'deliver_reward_{port}', timestamp)
+                    self.trial_info['reward_delivered'] = True
             return
 
         if event.category == 'np' and event.phase == 'start':
@@ -431,54 +437,54 @@ class BehaviorPlugin(BaseBehaviorPlugin):
             if (timestamp - self.trial_info.get('np_end', 0)) < delay:
                 # Animal repoked within response_delay window. Ignore the event.
                 return
-
-            # This is a special case to handle a nose-poke being the correct
-            # response (e.g., on a nogo trial).
-            self.trial_info['response_ts'] = timestamp
-            self.trial_info['response_side'] = 0
-            if 0 in self.response_condition:
-                score = self.scores.correct
-            else:
-                score = self.scores.incorrect
-            response = 'np'
+            # A nose-poke may be a response (e.g., the correct response on a
+            # nogo trial).
+            response, side = 'np', 0
         elif event.category == 'response' and event.phase == 'start':
-            self.trial_info['response_ts'] = timestamp
-            self.trial_info['response_side'] = event.side
-            if event.side in self.response_condition:
-                score = self.scores.correct
-            else:
-                score = self.scores.incorrect
-            response = f'{self.response_name}_{event.side}'
-            if not self.context.get_value('training_mode') and \
-                    event.side in self.reward_condition:
-                self.invoke_actions(f'deliver_reward_{event.side}', timestamp)
-                self.trial_info['reward_delivered'] = True
+            response, side = 'port', event.side
         elif event.category == 'response' and event.phase == 'elapsed':
-            self.invoke_actions('response_end', timestamp)
-            self.trial_info['response_ts'] = np.nan
-            self.trial_info['response_side'] = np.nan
-            response = 'no_response'
-            if -1 in self.response_condition:
-                # This means that no response can be scored as correct.
-                # Typically used in go/nogo trials where no response indicates
-                # the subject did not hear the target.
-                score = self.scores.correct
-            else:
-                score = self.scores.invalid
+            response, side = 'no_response', None
         else:
             # This event does not need to be handled. Ignore and bypass any
             # additional logic.
             return
-        self.invoke_actions('response_end', timestamp)
-        self.end_trial(response, score)
 
-    def end_trial(self, response, score):
+        outcome = self.trial_manager.score_response(response, side)
+        if outcome is None:
+            # The trial manager ignores this response. The trial goes on.
+            return
+
+        if response == 'np':
+            self.trial_info['response_ts'] = timestamp
+            self.trial_info['response_side'] = 0
+        elif response == 'port':
+            self.trial_info['response_ts'] = timestamp
+            self.trial_info['response_side'] = side
+            response = f'{self.response_name}_{side}'
+            # In training mode, the reward was given when the response window
+            # opened.
+            if outcome.reward and not self.context.get_value('training_mode'):
+                self.invoke_actions(f'deliver_reward_{side}', timestamp)
+                self.trial_info['reward_delivered'] = True
+        else:
+            self.trial_info['response_ts'] = np.nan
+            self.trial_info['response_side'] = np.nan
+        self.invoke_actions('response_end', timestamp)
+        self.end_trial(response, outcome)
+
+    def end_trial(self, response, outcome):
+        '''
+        End the trial in progress. `outcome` is the `TrialOutcome` the trial
+        manager scored `response` as.
+        '''
         self.stop_event_timer()
         ts = self.get_ts()
+        self.outcome = outcome
+        score = outcome.score
         log.info(f'Ending trial with {response} scored as {score}')
 
-        if score == self.scores.invalid:
-            # First, check if early withdraw from nose-poke, in which case we
+        if outcome.stop_stim:
+            # E.g., an early withdrawal from the nose-poke, in which case we
             # want to end sound (and the trial) as fast as possible.
             self.trial_manager.end_trial()
 
@@ -488,8 +494,8 @@ class BehaviorPlugin(BaseBehaviorPlugin):
         np_actual_duration = self.trial_info['np_end'] - self.trial_info['np_start']
         self.trial_info.update({
             'response': response,
-            'score': score.name,
-            'correct': score == self.scores.correct,
+            'score': score.name if isinstance(score, enum.Enum) else score,
+            'correct': outcome.correct,
             'response_time': response_time,
             'reaction_time': reaction_time,
             'np_actual_duration': np_actual_duration,
@@ -507,11 +513,10 @@ class BehaviorPlugin(BaseBehaviorPlugin):
         if self._apply_latched:
             self._apply_context()
 
-        if self.trial_info['response_side'] in self.timeout_condition:
-            if self.context.get_value('to_duration') > 0:
-                next_state = 'to'
-            else:
-                next_state = 'iti'
+        # The trial manager scored the response before any changes were
+        # applied, so the timeout is the one in effect for this trial.
+        if outcome.timeout > 0:
+            next_state = 'to'
         else:
             next_state = 'iti'
 
@@ -526,7 +531,7 @@ class BehaviorPlugin(BaseBehaviorPlugin):
             self.trial_state = NAFCTrialState.waiting_for_np_end
             self.next_trial_state = next_state
         elif next_state == 'to':
-            self.start_event_timer('to_duration', self.events.to_duration_elapsed,
+            self.start_event_timer(self.outcome.timeout, self.events.to_duration_elapsed,
                                    start=ts)
             self.trial_state = NAFCTrialState.waiting_for_to
         else:
@@ -535,21 +540,24 @@ class BehaviorPlugin(BaseBehaviorPlugin):
     def advance_state(self, state, timestamp):
         log.info(f'Advancing to {state}')
         self.trial_state = getattr(NAFCTrialState, f'waiting_for_{state}')
+        start_event = getattr(self.events, f'{state}_start')
         elapsed_event = getattr(self.events, f'{state}_duration_elapsed')
         duration = self.context.get_value(f'{state}_duration')
         if duration == 0:
-            # Fast path to move to next event without having to go through timers
-            getattr(self, f'handle_{self.trial_state.name}')(elapsed_event, timestamp)
+            # Fast path to move to next event without having to go through
+            # timers. The state's start and end are handled (and logged) as
+            # for any other duration.
+            self.handle_event(start_event, timestamp)
+            self.handle_event(elapsed_event, timestamp)
         else:
             self.start_event_timer(f'{state}_duration', elapsed_event,
                                    start=timestamp)
-            start_event = getattr(self.events, f'{state}_start')
             self.handle_event(start_event, timestamp)
 
     def handle_waiting_for_np_end(self, event, timestamp):
         if event.category == 'np' and event.phase == 'end':
             if self.next_trial_state == 'to':
-                self.start_event_timer('to_duration', self.events.to_duration_elapsed,
+                self.start_event_timer(self.outcome.timeout, self.events.to_duration_elapsed,
                                        start=timestamp)
                 self.trial_state = NAFCTrialState.waiting_for_to
             elif self.next_trial_state == 'iti':
@@ -558,7 +566,7 @@ class BehaviorPlugin(BaseBehaviorPlugin):
     def handle_waiting_for_reward_end(self, event, timestamp):
         if event.category == 'response' and event.phase == 'end':
             if self.next_trial_state == 'to':
-                self.start_event_timer('to_duration', self.events.to_duration_elapsed,
+                self.start_event_timer(self.outcome.timeout, self.events.to_duration_elapsed,
                                        start=timestamp)
                 self.trial_state = NAFCTrialState.waiting_for_to
             elif self.next_trial_state == 'iti':
