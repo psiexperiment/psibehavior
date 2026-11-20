@@ -12,6 +12,7 @@ In go/nogo (one response port), a target is rewarded at port 1 and a
 reference is withheld from (no response, or a repoke, is correct). In 2AFC,
 references are answered at port 1 and targets at port 2.
 '''
+import dataclasses
 import enum
 
 import numpy as np
@@ -429,6 +430,79 @@ def test_early_withdrawal_timeout():
     plugin.h_actions.clear()
     plugin.fire()  # early_np_to_duration
     assert plugin.h_actions == ['to_duration_elapsed', 'to_end', 'iti_start']
+
+
+################################################################################
+# A repoke that starts the next trial
+################################################################################
+class RepokeStartsTrialManager(ToyManager):
+    '''
+    A correct repoke (on a reference) starts the next trial's nose-poke, with
+    no intertrial interval (psilbhb's go/nogo).
+    '''
+    def score_response(self, response, side):
+        outcome = super().score_response(response, side)
+        if response == 'np' and outcome.correct:
+            outcome = dataclasses.replace(outcome, poke_starts_next_trial=True)
+        return outcome
+
+
+def repoke_plugin(**settings):
+    plugin = make_plugin(manager_class=RepokeStartsTrialManager,
+                         np_duration=0.2, iti_duration=1, **settings)
+    start(plugin)
+    plugin.h_ts = 10
+    plugin.h_actions.clear()
+    plugin.poke()
+    return plugin
+
+
+def test_repoke_starts_next_trial():
+    plugin = repoke_plugin(**REFERENCE)
+    assert result(plugin) == ('np', 'correct', False)
+    # No intertrial interval: the poke counts toward the next trial.
+    assert 'iti_start' not in plugin.h_actions
+    assert plugin.h_actions[-1] == 'trial_ready'
+    assert plugin.trial_state == S.waiting_for_np_duration
+    plugin.fire()  # np_duration
+    assert plugin.trial_state == S.waiting_for_response
+    plugin.withdraw()
+    plugin.fire()  # response_duration
+    assert plugin.h_results[-1]['np_start'] == 10
+
+
+def test_repoke_np_duration_counts_from_poke():
+    plugin = make_plugin(manager_class=RepokeStartsTrialManager,
+                         np_duration=0.2, **REFERENCE)
+    plugin.h_action_time['trial_end'] = 0.05
+    start(plugin)
+    plugin.poke()
+    assert plugin.h_timers['event'][0] == pytest.approx(0.15)
+
+
+def test_repoke_then_early_withdrawal_waits_for_poke():
+    plugin = repoke_plugin(**REFERENCE)
+    plugin.h_ts += 0.1
+    plugin.withdraw()
+    assert plugin.trial_state == S.waiting_for_np_start
+    assert 'event' not in plugin.h_timers
+
+
+def test_incorrect_repoke_goes_to_iti():
+    # The manager sets poke_starts_next_trial only for a correct repoke.
+    plugin = repoke_plugin(**TARGET)
+    assert result(plugin) == ('np', 'incorrect', False)
+    assert plugin.trial_state == S.waiting_for_iti
+
+
+def test_repoke_takes_latched_pause():
+    plugin = make_plugin(manager_class=RepokeStartsTrialManager, **REFERENCE)
+    start(plugin)
+    plugin.request_pause()
+    plugin.poke()
+    assert result(plugin) == ('np', 'correct', False)
+    assert plugin.experiment_state == 'paused'
+    assert plugin.trial_state == S.waiting_for_resume
 
 
 ################################################################################

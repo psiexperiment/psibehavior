@@ -84,9 +84,9 @@ class HarnessPlugin(BehaviorPlugin):
         else:
             super()._submit(fn, *args, **kw)
 
-    def prepare_trial(self, auto_start=False):
+    def prepare_trial(self, auto_start=False, np_start=None):
         self.h_threads.append(threading.current_thread())
-        super().prepare_trial(auto_start)
+        super().prepare_trial(auto_start, np_start)
 
     def handle_event(self, event, timestamp=None):
         self.h_threads.append(threading.current_thread())

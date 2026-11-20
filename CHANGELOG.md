@@ -50,6 +50,13 @@ use. Other code-only changes are not listed.
   passes the remind request to `prepare_trial(remind_requested=...)` and
   clears it once a trial with `fulfills_remind_request` starts. The trial
   manager sets `state_str` rather than the plugin's `trial_state_str`.
+- **A nose-poke response can start the next trial.** When the trial
+  manager's `TrialOutcome` sets `poke_starts_next_trial` for a nose-poke
+  response (`np`), the next trial is prepared at once, without an
+  intertrial interval. The animal still has to hold that poke for
+  `np_duration`, counted from when it poked. It defaults to False (go to the
+  intertrial interval, as before). psilbhb's go/nogo uses it for a correct
+  reject.
 - **The response port event names can be changed** with
   `response_event_prefix` (on `BehaviorPlugin` and `BehaviorManifest`). The
   default, `resp` (e.g., `resp_1_start`), is unchanged.

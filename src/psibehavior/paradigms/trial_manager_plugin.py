@@ -43,6 +43,13 @@ class TrialOutcome:
     #: the nose-poke early).
     stop_stim: bool = False
 
+    #: True if a nose-poke response (`'np'`) also starts the nose-poke for
+    #: the next trial, which is prepared at once, with no intertrial interval
+    #: (e.g., a correct reject in psilbhb's go/nogo). The animal must still
+    #: hold the nose-poke for `np_duration`, counted from the poke. Ignored
+    #: for other responses and when there is a timeout.
+    poke_starts_next_trial: bool = False
+
 
 class BaseTrialManager:
 

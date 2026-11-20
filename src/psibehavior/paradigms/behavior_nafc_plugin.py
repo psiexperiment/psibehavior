@@ -285,7 +285,12 @@ class BehaviorPlugin(BaseBehaviorPlugin):
             NAFCTrialState.waiting_for_reward_end,
         )
 
-    def prepare_trial(self, auto_start=False):
+    def prepare_trial(self, auto_start=False, np_start=None):
+        '''
+        Prepare the next trial. `np_start` is when the animal poked, if the
+        poke that ended the last trial counts toward starting this one (see
+        `TrialOutcome.poke_starts_next_trial`).
+        '''
         log.info('Preparing for next trial (auto_start %r)', auto_start)
         # Figure out next trial and set up selector.
         self.manual_control = self.context.get_value('manual_control')
@@ -320,6 +325,17 @@ class BehaviorPlugin(BaseBehaviorPlugin):
         self.invoke_actions('trial_ready')
         if auto_start:
             self.start_trial()
+        elif np_start is not None and self.np_active \
+                and self.experiment_state == 'running' \
+                and not self.manual_control:
+            # The animal is still in the nose-poke it made to end the last
+            # trial. It must hold it for the nose-poke duration, counted from
+            # that poke.
+            self.trial_state = NAFCTrialState.waiting_for_np_duration
+            self.trial_info['np_start'] = np_start
+            self.start_event_timer('np_duration',
+                                   self.events.np_duration_elapsed,
+                                   start=np_start)
         elif self.np_active and self.experiment_state == 'running' \
                 and not self.manual_control:
             # If animal is already poking and ITI is over, go ahead and start
@@ -534,6 +550,12 @@ class BehaviorPlugin(BaseBehaviorPlugin):
             self.start_event_timer(self.outcome.timeout, self.events.to_duration_elapsed,
                                    start=ts)
             self.trial_state = NAFCTrialState.waiting_for_to
+        elif response == 'np' and outcome.poke_starts_next_trial:
+            # Skip the intertrial interval. The poke counts toward starting
+            # the next trial.
+            np_start = self.trial_info['response_ts']
+            if self._end_iti():
+                self.prepare_trial(np_start=np_start)
         else:
             self.advance_state('iti', ts)
 
