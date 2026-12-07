@@ -18,6 +18,7 @@ from enaml.workbench.core.api import Command
 from psi.controller.api import ExperimentAction, ExperimentCallback
 from psi.context.api import OrderedContextMeta
 from psi.core.enaml.api import DataFrameTable, ExperimentManifest
+from psi.util import defer_to_gui_thread
 from psi.data.api import DataFramePlot, PlotContainer, ViewBox
 from psi.data.sinks.api import TextStore
 from psi.experiment.api import ItemPreferences
@@ -43,11 +44,27 @@ class NAFCAnalysisPlugin(Plugin):
 
     @observe('grouping', 'limit', 'include_repeats')
     def update_results(self, event=None):
-        # Exit if there's nothing to be done
+        # `results` drives the analysis table, so it changes on the GUI
+        # thread: append_data runs on psi's control dispatcher (trial_end),
+        # and changing Qt widgets from there can corrupt memory.
+        results = self.compute_results()
+        if results is not None:
+            defer_to_gui_thread(setattr, self, 'results', results)
+
+    def compute_results(self, limit=None, include_repeats=None):
+        '''
+        The results table for the trials so far, or None if there is
+        nothing to analyze yet. `limit` and `include_repeats` default to the
+        plugin's. Sets nothing.
+        '''
+        if limit is None:
+            limit = self.limit
+        if include_repeats is None:
+            include_repeats = self.include_repeats
         if not self.data:
-            return
+            return None
         if not self.grouping:
-            return
+            return None
 
         rename = {
             'sum': 'n_correct',
@@ -57,12 +74,12 @@ class NAFCAnalysisPlugin(Plugin):
         agg = list(rename)
 
         # Pull out trials for analysis
-        data = pd.DataFrame(self.data[-self.limit:])
+        data = pd.DataFrame(self.data[-limit:])
 
-        if not self.include_repeats:
+        if not include_repeats:
             data = data.query('trial_subtype != "repeat"')
 
-        self.results = \
+        return \
             data.groupby(self.grouping, dropna=False)['correct'].agg(agg) \
                 .rename(columns=rename) \
                 .sort_index() \
@@ -80,10 +97,17 @@ def save_results(workbench, manifest_id):
     data = workbench.get_plugin('psi.data')
     sink = data.find_sink(manifest_id)
     plugin = workbench.get_plugin(manifest_id)
-    plugin.limit = 0
-    plugin.include_repeats = True
-    if plugin.results is not None:
-        sink.save_dataframe(manifest_id, plugin.results, index=False)
+    # Every trial, repeats included. Computed here rather than read from
+    # `results`, which changes on the GUI thread and so may not have caught
+    # up yet (this runs at experiment_end, on the control dispatcher).
+    results = plugin.compute_results(limit=0, include_repeats=True)
+    if results is not None:
+        sink.save_dataframe(manifest_id, results, index=False)
+    # Show what was saved.
+    def show_all():
+        plugin.limit = 0
+        plugin.include_repeats = True
+    defer_to_gui_thread(show_all)
 
 
 enamldef NAFCAnalysisManifest(ExperimentManifest): manifest:

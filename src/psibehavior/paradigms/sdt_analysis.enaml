@@ -19,6 +19,7 @@ from enaml.workbench.core.api import Command
 from psi.controller.api import ExperimentAction
 from psi.context.api import OrderedContextMeta
 from psi.core.enaml.api import DataFrameTable, ExperimentManifest
+from psi.util import defer_to_gui_thread
 from psi.data.api import DataFramePlot, PlotContainer, ViewBox
 from psi.experiment.api import ItemPreferences
 
@@ -55,11 +56,27 @@ class SDTAnalysisPlugin(Plugin):
         self.update_results()
 
     def update_results(self):
-        # Exit if there's nothing to be done
+        # `results` and `fa` drive the table, plots and FA label, so they
+        # change on the GUI thread: append_data runs on psi's control
+        # dispatcher (trial_end), and changing Qt widgets from there can
+        # corrupt memory.
+        computed = self.compute_results()
+        if computed is not None:
+            defer_to_gui_thread(self._set_results, *computed)
+
+    def _set_results(self, fa, results):
+        self.fa = fa
+        self.results = results
+
+    def compute_results(self):
+        '''
+        The false alarm rate and the results table for the trials so far, or
+        None if there is nothing to analyze yet. Sets nothing.
+        '''
         if not self.data:
-            return
+            return None
         if not self.grouping:
-            return
+            return None
 
         # Pull out trials for analysis
         data = self.data[-self.limit:]
@@ -75,7 +92,7 @@ class SDTAnalysisPlugin(Plugin):
         go_mask = data['trial_type'] == 'target'
         data.loc[go_mask & data['correct'], 'yes'] = True
         data.loc[~go_mask & ~data['correct'], 'yes'] = True
-        self.fa = data.query('trial_type == "reference"')['yes'].mean()
+        fa = data.query('trial_type == "reference"')['yes'].mean()
 
         rename = {
             'sum': 'n_correct',
@@ -101,7 +118,7 @@ class SDTAnalysisPlugin(Plugin):
             # no value for the grouping (e.g., the frequency and level of a
             # tone not played), which the stimulus-specific correction below
             # cannot match up.
-            fa_z = norm.ppf(np.clip(self.fa, 0.05, 0.95))
+            fa_z = norm.ppf(np.clip(fa, 0.05, 0.95))
             r['z_score_norm'] = r['z_score'] - fa_z
         else:
             # Attempt to correct for the FA rate. If there is no NOGO, then
@@ -117,10 +134,7 @@ class SDTAnalysisPlugin(Plugin):
                 r = r.reset_index()
 
         # The reset_index here renumbers the index from 0 ... n_rows
-        self.results = r.sort_values(self.grouping).reset_index(drop=False)
-
-        log.error('here')
-        log.error(self.results)
+        return fa, r.sort_values(self.grouping).reset_index(drop=False)
 
 
 def target_results(results):
