@@ -20,6 +20,11 @@ use. Other code-only changes are not listed.
   length recorded with the trial, including when it restarts because the
   animal returned to a response port.
 
+- **A reward that no dispenser answers is an error.** psi ignores an event
+  that nothing answers, so a reward asked for with a port numbered wrongly
+  (e.g., True rather than 1), or with no dispenser for the port, meant the
+  animal was silently not rewarded. The controller now raises an error.
+
 ### Event log
 
 - **Every state logs its start and end.** A state that lasts 0 s (e.g., a
@@ -35,6 +40,12 @@ use. Other code-only changes are not listed.
 
 ### API
 
+- **`BehaviorPlugin.reward_event(port)`** names the event that rewards a
+  port (`deliver_reward_<port>`), **`deliver_reward(port, timestamp)`**
+  gives the reward (raising an error if no dispenser answers).
+- **`BaseRewardDispenser.channel_name`**: the software-timed digital output
+  channel that triggers the dispenser, if it differs from `output_name`
+  (e.g., two dispensers' outputs on one valve).
 - **The trial manager scores responses.** `BaseTrialManager.score_response`
   returns a `TrialOutcome` (score, whether it is correct, whether it is
   rewarded, the timeout length and whether the stimulus stops), or None to

@@ -192,6 +192,30 @@ class BehaviorPlugin(BaseBehaviorPlugin):
             name = f'digital_{name}'
         return getattr(self.events, name)
 
+    def reward_event(self, port):
+        '''
+        The event that rewards response port `port` (numbered from 1). A
+        reward dispenser answers it (see `reward.BaseRewardDispenser`).
+        '''
+        return f'deliver_reward_{port}'
+
+    def deliver_reward(self, port, timestamp):
+        '''
+        Reward response port `port`.
+
+        Raises an error if no reward dispenser answers, since psi ignores an
+        event that no action answers and the reward would silently not be
+        given (e.g., the trial manager named port True rather than 1).
+        '''
+        event = self.reward_event(port)
+        if not self.event_used(event):
+            raise ValueError(
+                f'The trial asked for a reward with {event}, which no reward '
+                f'dispenser answers. The response ports are numbered 1 to '
+                f'{self.N_response}: either the trial manager named port '
+                f'{port!r} wrongly, or the paradigm has no dispenser for it.')
+        self.invoke_actions(event, timestamp)
+
     def handle_event(self, event, timestamp=None):
         if event in (self.events.np_start, self.events.digital_np_start):
             self.np_active = True
@@ -444,7 +468,7 @@ class BehaviorPlugin(BaseBehaviorPlugin):
             if self.context.get_value('training_mode'):
                 port = self.trial_manager.training_reward_port()
                 if port is not None:
-                    self.invoke_actions(f'deliver_reward_{port}', timestamp)
+                    self.deliver_reward(port, timestamp)
                     self.trial_info['reward_delivered'] = True
             return
 
@@ -480,7 +504,7 @@ class BehaviorPlugin(BaseBehaviorPlugin):
             # In training mode, the reward was given when the response window
             # opened.
             if outcome.reward and not self.context.get_value('training_mode'):
-                self.invoke_actions(f'deliver_reward_{side}', timestamp)
+                self.deliver_reward(side, timestamp)
                 self.trial_info['reward_delivered'] = True
         else:
             self.trial_info['response_ts'] = np.nan

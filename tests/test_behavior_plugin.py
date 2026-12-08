@@ -41,6 +41,13 @@ class HarnessPlugin(BehaviorPlugin):
     #: with `fire`.
     h_real = Bool(False)
 
+    #: Events with no action bound to them (see `event_used`). Every other
+    #: event is answered, e.g., each `deliver_reward_<port>` by a dispenser.
+    h_unanswered = Value(factory=set)
+
+    def event_used(self, event_name):
+        return event_name not in self.h_unanswered
+
     def invoke_actions(self, event_name, timestamp=None, delayed=False,
                        cancel_existing=True, kw=None, skip_errors=False,
                        wait=True):
@@ -430,6 +437,22 @@ def test_training_mode_without_reward_port():
                          training_mode=True)
     plugin.start_by_poking()
     assert not any(a.startswith('deliver_reward') for a in plugin.h_actions)
+
+
+def test_reward_no_dispenser_answers_raises():
+    # E.g., a trial manager that names the port True (AMD in psilbhb did):
+    # deliver_reward_True has no dispenser, so the reward would silently not
+    # be given.
+    class BoolPortManager(ToyManager):
+        def training_reward_port(self):
+            return True
+
+    plugin = make_plugin(target_probability=1, level_list=[60],
+                         manager_class=BoolPortManager, training_mode=True)
+    plugin.h_unanswered = {'deliver_reward_True'}
+    with pytest.raises(ValueError, match='deliver_reward_True'):
+        plugin.start_by_poking()
+    assert 'deliver_reward_True' not in plugin.h_actions
 
 
 def test_status_line_from_trial_manager():

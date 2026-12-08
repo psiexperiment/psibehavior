@@ -29,6 +29,10 @@ enamldef BaseRewardDispenser(ExperimentManifest): manifest:
     attr output_name
     attr label
 
+    #: Name of the software-timed digital output channel (in the IO
+    #: manifest) that triggers the dispenser. Defaults to `output_name`.
+    attr channel_name = output_name
+
     #: Name of event that is called when reward is delivered.
     attr event_name = 'deliver_reward'
 
@@ -37,7 +41,7 @@ enamldef BaseRewardDispenser(ExperimentManifest): manifest:
         point = 'psi.controller.io'
 
         Trigger:
-            target_name = f'sw_do::{manifest.output_name}'
+            target_name = f'sw_do::{manifest.channel_name}'
             name = manifest.output_name
 
     Extension:
