@@ -46,6 +46,21 @@ use. Other code-only changes are not listed.
 - **`BaseRewardDispenser.channel_name`**: the software-timed digital output
   channel that triggers the dispenser, if it differs from `output_name`
   (e.g., two dispensers' outputs on one valve).
+- **`BehaviorManifest` settings for paradigms with other hardware or data
+  layouts** (e.g., psilbhb). Their defaults keep what was saved and shown:
+  - `context_defaults`: defaults of the settings;
+  - `continuous_output_type`: 'callback' (fed by the stim managers) or
+    'source' (a ContinuousOutput whose source the paradigm sets);
+  - `behavior_inputs`: the IR sensor inputs saved;
+  - `loopback_names`: the speaker loopback (or monitor) inputs plotted;
+  - `soundcard_inputs`: the inputs saved in `soundcard_data` (none: no
+    store). It defaults to every loopback plus the microphones. That was
+    `loopback_1` plus the microphones, the same for every paradigm with one
+    output; a paradigm with more outputs and loopbacks now saves them all.
+    It follows `microphone_names` when a paradigm sets them after the IO
+    is loaded;
+  - `ir_y_max` and `loopback_y_max`: the plot ranges.
+
 - **The trial manager scores responses.** `BaseTrialManager.score_response`
   returns a `TrialOutcome` (score, whether it is correct, whether it is
   rewarded, the timeout length and whether the stimulus stops), or None to

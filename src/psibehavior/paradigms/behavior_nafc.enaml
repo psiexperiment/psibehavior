@@ -11,7 +11,8 @@ from psi.context.api import (
     BoolParameter, EnumParameter, ContextGroup, ContextRow, Parameter, Result
 )
 from psi.controller.api import (
-    ContinuousInput, ContinuousCallbackOutput, ControllerManifest,
+    ContinuousInput, ContinuousCallbackOutput, ContinuousOutput,
+    ControllerManifest,
     ExperimentAction, ExperimentEvent, ExperimentState, WaveformOutput
 )
 from psi.experiment.api import StatusItem
@@ -27,6 +28,11 @@ def process_et(event):
     events = event.parameters['data'].events
     for _, (edge, ts) in events[['event', 'ts']].iterrows():
         plugin.et_callback(name, edge, ts)
+
+
+#: Plot colors of the loopbacks and microphones, in order.
+SIGNAL_COLORS = ['black', 'red', 'blue', 'orange']
+MICROPHONE_COLORS = ['pink', 'green', 'cyan', 'orange']
 
 
 def get_current_state(experiment_state, trial_state):
@@ -51,6 +57,10 @@ enamldef BehaviorContextItems(Extension): items:
     #: As for `BehaviorManifest`.
     attr N_response = 1
 
+    #: Defaults of the settings below, by name, where a paradigm needs other
+    #: values than these (e.g., psilbhb's). For an EnumParameter, the label.
+    attr defaults = {}
+
     ContextGroup:
         name = 'hardware_settings'
         label = 'Hardware Settings'
@@ -73,7 +83,7 @@ enamldef BehaviorContextItems(Extension): items:
             name = 'continuous_np'
             label = 'Allow continuous nose-poke?'
             scope = 'arbitrary'
-            default = False
+            default = items.defaults.get('continuous_np', False)
 
         Conditional:
             condition = items.N_response == 1
@@ -82,7 +92,7 @@ enamldef BehaviorContextItems(Extension): items:
                 name = 'repeat_incorrect'
                 label = 'Repeat incorrect/invalid trials?'
                 compact_label = 'repeat_incorrect'
-                default = 'No'
+                default = items.defaults.get('repeat_incorrect', 'No')
                 choices = {
                     'No': 0,
                     'Early withdraw only': 1,
@@ -96,7 +106,7 @@ enamldef BehaviorContextItems(Extension): items:
                 name = 'repeat_incorrect'
                 label = 'Repeat incorrect/invalid trials?'
                 compact_label = 'repeat_incorrect'
-                default = 'No'
+                default = items.defaults.get('repeat_incorrect', 'No')
                 choices = {
                     'No': 0,
                     'Early withdraw only': 1,
@@ -151,7 +161,7 @@ enamldef BehaviorContextItems(Extension): items:
             name = 'early_np_to_duration'
             label = 'Early NP timeout duration (s)'
             compact_label = 'TO (NP)'
-            default = 0.0
+            default = items.defaults.get('early_np_to_duration', 0.0)
             scope = 'arbitrary'
 
     ContextGroup:
@@ -243,6 +253,36 @@ enamldef BehaviorManifest(ControllerManifest): manifest:
     #: Prefix of the response port events in the event log (see
     #: `BehaviorPlugin.response_event_prefix`).
     attr response_event_prefix = 'resp'
+
+    #: Defaults of the settings (see `BehaviorContextItems.defaults`).
+    attr context_defaults = {}
+
+    #: How the continuous outputs (`continuous_output_<i>`) get their
+    #: samples: 'callback' (a ContinuousCallbackOutput, fed by the stim
+    #: managers) or 'source' (a ContinuousOutput whose source is set, e.g.,
+    #: psilbhb's continuous backgrounds).
+    attr continuous_output_type = 'callback'
+
+    #: The behavior inputs (IR sensors) saved in the `behavior_data` store.
+    #: Each input is saved to its own file, named after the input (e.g.,
+    #: `np_contact_raw.zarr`), so a store's name is not part of the data.
+    attr behavior_inputs = ['np_contact_raw'] + \
+        [f'{response_name}_contact_{i+1}_raw' for i in range(N_response)]
+
+    #: The speaker loopback (or monitor) inputs, which are plotted.
+    attr loopback_names = [f'loopback_{i+1}' for i in range(N_output)] \
+        if output_loopback else []
+
+    #: The inputs saved in the `soundcard_data` store (none: no store). It
+    #: follows `microphone_names`, which a paradigm may set once the IO is
+    #: loaded.
+    attr soundcard_inputs << loopback_names + microphone_names
+
+    #: Upper limit of the IR sensor plot (V).
+    attr ir_y_max = 1
+
+    #: Range of the loopback plot (+/- V).
+    attr loopback_y_max = 0.1
 
     factory = lambda: BehaviorPlugin(
         N_response=N_response,
@@ -340,16 +380,17 @@ enamldef BehaviorManifest(ControllerManifest): manifest:
         id = manifest.id + '.data'
         point = 'psi.data.sinks'
 
-        BinaryStore:
-            name = 'soundcard_data'
-            # Save the loopbacks and microphone signals
-            continuous_inputs = ['loopback_1'] + manifest.microphone_names
+        Conditional:
+            condition << bool(manifest.soundcard_inputs)
+            BinaryStore:
+                name = 'soundcard_data'
+                # Save the loopbacks and microphone signals
+                continuous_inputs << manifest.soundcard_inputs
 
         BinaryStore:
-            # Make sure we save all the behavior data (IR sensors and
+            # Make sure we save all the behavior data (IR sensors).
             name = 'behavior_data'
-            continuous_inputs = ['np_contact_raw'] + \
-                [f'{response_name}_contact_{i+1}_raw' for i in range(N_response)]
+            continuous_inputs << manifest.behavior_inputs
 
     Extension:
         id = 'io'
@@ -359,11 +400,20 @@ enamldef BehaviorManifest(ControllerManifest): manifest:
             # Create an epoch and continous output for each speaker channel.
             iterable = range(N_output)
 
-            ContinuousCallbackOutput:
-                name = f'continuous_output_{loop_item+1}'
-                label = f'Continuous Output {loop_item+1}'
-                target_name = f'hw_ao::speaker_{loop_item+1}'
-                configurable = False
+            Conditional:
+                condition = manifest.continuous_output_type == 'callback'
+                ContinuousCallbackOutput:
+                    name = f'continuous_output_{loop_item+1}'
+                    label = f'Continuous Output {loop_item+1}'
+                    target_name = f'hw_ao::speaker_{loop_item+1}'
+                    configurable = False
+            Conditional:
+                condition = manifest.continuous_output_type == 'source'
+                ContinuousOutput:
+                    name = f'continuous_output_{loop_item+1}'
+                    label = f'Continuous Output {loop_item+1}'
+                    target_name = f'hw_ao::speaker_{loop_item+1}'
+                    configurable = False
 
             WaveformOutput:
                 name = f'output_{loop_item+1}'
@@ -384,6 +434,7 @@ enamldef BehaviorManifest(ControllerManifest): manifest:
     BehaviorContextItems:
         id = manifest.id + '.items'
         N_response = manifest.N_response
+        defaults = manifest.context_defaults
 
     Extension:
         id = manifest.id + '.toolbar'
@@ -460,7 +511,7 @@ enamldef BehaviorManifest(ControllerManifest): manifest:
                 name = 'IR_sensors'
                 y_label = 'IR sensors (V)'
                 y_min = 0
-                y_max = 1
+                y_max = manifest.ir_y_max
                 save_limits = False
 
                 Looper: looper:
@@ -483,18 +534,34 @@ enamldef BehaviorManifest(ControllerManifest): manifest:
                     color = 'gray'
                     viewbox_name = 'IR_sensors'
 
-            ViewBox:
-                name = 'signal'
-                y_label = 'Loopback Signal'
-                y_min = -0.1
-                y_max = 0.1
+            Conditional:
+                condition = bool(manifest.loopback_names)
+                ViewBox:
+                    name = 'signal'
+                    y_label = 'Loopback Signal'
+                    y_min = -manifest.loopback_y_max
+                    y_max = manifest.loopback_y_max
 
-                # Left at the default decimation (min and max per pixel
-                # column): drawn in full, 5 s of a 96 kHz loopback is 480,000
-                # points per redraw, and painting them holds the GIL long
-                # enough to make the sound card callback late (the device
-                # then plays silence; see "Sound card timing" in
-                # psiexperiment's CLAUDE.md).
-                ChannelPlot:
-                    source_name = 'loopback_1'
-                    pen_color = 'black'
+                    # Left at the default decimation (min and max per pixel
+                    # column): drawn in full, 5 s of a 96 kHz loopback is
+                    # 480,000 points per redraw, and painting them holds the
+                    # GIL long enough to make the sound card callback late
+                    # (the device then plays silence; see "Sound card timing"
+                    # in psiexperiment's CLAUDE.md).
+                    Looper:
+                        iterable = manifest.loopback_names
+                        ChannelPlot:
+                            source_name = loop_item
+                            pen_color = SIGNAL_COLORS[loop_index % len(SIGNAL_COLORS)]
+
+            Looper:
+                # One plot per microphone.
+                iterable << manifest.microphone_names
+                ViewBox:
+                    name = loop_item
+                    y_label = loop_item
+                    y_min = -0.05
+                    y_max = 0.05
+                    ChannelPlot:
+                        source_name = loop_item
+                        pen_color = MICROPHONE_COLORS[loop_index % len(MICROPHONE_COLORS)]
