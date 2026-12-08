@@ -16,6 +16,8 @@ from stubs import FakeOutput, ToyManager
 class HarnessPlugin(BehaviorPlugin):
 
     h_actions = Value(factory=list)
+    #: Each action invoked, as (event name, timestamp).
+    h_action_ts = Value(factory=list)
     h_results = Value(factory=list)
     h_timers = Value(factory=dict)
     h_ts = Float(0.0)
@@ -43,6 +45,7 @@ class HarnessPlugin(BehaviorPlugin):
                        cancel_existing=True, kw=None, skip_errors=False,
                        wait=True):
         self.h_actions.append(event_name)
+        self.h_action_ts.append((event_name, timestamp))
         self.h_ts += self.h_action_time.get(event_name, 0)
         if event_name == 'trial_end':
             self.h_results.append(kw['result'])
@@ -173,6 +176,16 @@ def test_apply_during_iti_does_not_skip_iti():
     plugin.fire()  # ITI
     assert plugin.trial_state == S.waiting_for_np_start
     assert plugin.context.get_value('level') == 80
+
+
+def test_timeout_starts_when_the_trial_ends():
+    # The event log gave to_start no timestamp.
+    plugin = make_plugin(target_probability=0)
+    plugin.start_by_poking()
+    plugin.respond(1)  # False alarm
+    ts = dict(plugin.h_action_ts)
+    assert ts['to_start'] is not None
+    assert ts['to_start'] == ts['trial_end']
 
 
 def test_apply_during_timeout_does_not_cut_timeout():

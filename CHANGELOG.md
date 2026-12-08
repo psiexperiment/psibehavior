@@ -27,6 +27,9 @@ use. Other code-only changes are not listed.
   event log had no `hold_start` and `hold_duration_elapsed` rows (or
   `iti_start` and `iti_duration_elapsed` rows). They are now logged, at the
   same time.
+- **`to_start` has a timestamp.** The event log's `to_start` row had no
+  timestamp. It now has the time the trial ended, when the timeout begins
+  (it runs once the animal leaves the response port or nose-poke).
 - **`response_end` is logged once when the animal does not respond.** It was
   logged twice when the response window ended without a response.
 

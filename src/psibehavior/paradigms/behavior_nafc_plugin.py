@@ -537,7 +537,7 @@ class BehaviorPlugin(BaseBehaviorPlugin):
             next_state = 'iti'
 
         if next_state == 'to':
-            self.invoke_actions('to_start')
+            self.invoke_actions('to_start', ts)
 
         # Check if animal is at reward hopper
         if response.startswith(self.response_name):
