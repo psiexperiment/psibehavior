@@ -40,6 +40,10 @@ use. Other code-only changes are not listed.
 
 ### API
 
+- **The timeout light is always included.** `timeout.Light` is a required
+  plugin, as the reward dispensers are, so a paradigm that lists it no
+  longer has to pass `'required': True`. Its toggle is labeled "Room light"
+  in the Equipment menu.
 - **`BehaviorPlugin.reward_event(port)`** names the event that rewards a
   port (`deliver_reward_<port>`), **`deliver_reward(port, timestamp)`**
   gives the reward (raising an error if no dispenser answers).

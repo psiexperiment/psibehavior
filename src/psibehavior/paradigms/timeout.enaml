@@ -7,6 +7,8 @@ from psi.core.enaml.api import ExperimentManifest
 enamldef Light(ExperimentManifest): manifest:
 
     id = 'timeout_light'
+    # Paradigms with timeouts always switch the light.
+    required = True
 
     attr output_name = 'room_light'
 
@@ -43,5 +45,7 @@ enamldef Light(ExperimentManifest): manifest:
         point = 'psi.controller.io'
 
         Toggle:
+            # psi shows the toggle in the Equipment menu, under its label.
             target_name = f'sw_do::{manifest.output_name}'
             name = manifest.output_name
+            label = 'Room light'
