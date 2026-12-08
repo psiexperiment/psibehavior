@@ -23,6 +23,8 @@ from psi.util import defer_to_gui_thread
 from psi.data.api import DataFramePlot, PlotContainer, ViewBox
 from psi.experiment.api import ItemPreferences
 
+from .colors import COLORS
+
 
 class SDTAnalysisPlugin(Plugin):
 
@@ -273,7 +275,7 @@ enamldef SDTAnalysisManifest(ExperimentManifest): manifest:
                         # not getting bound properly. Probably need to set up a
                         # plots manifest thing.
 
-                    pen_color_cycle = 'palettable.cartocolors.qualitative.Safe_10'
+                    pen_color_cycle = COLORS
                     y_column = 'z_score_norm'
                     # TODO: Why is this not binding? I have to manually update
                     # in the sdt_table below.
@@ -382,7 +384,7 @@ enamldef ReactionTimePlotManifest(ExperimentManifest): manifest:
                 y_min = 0
                 y_max = 2
                 DataFramePlot:
-                    pen_color_cycle = 'palettable.cartocolors.qualitative.Safe_10'
+                    pen_color_cycle = COLORS
                     y_column = 'reaction_time'
                     grouping << plugin.grouping[:-2]
                     x_column << plugin.grouping[-2] \

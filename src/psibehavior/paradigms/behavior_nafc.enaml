@@ -20,6 +20,7 @@ from psi.data.plots import (TimeContainer, TimepointPlot, ChannelPlot, ViewBox)
 from psi.data.sinks.api import BinaryStore
 
 from .behavior_nafc_plugin import BehaviorPlugin
+from .colors import pick_color
 
 
 def process_et(event):
@@ -28,11 +29,6 @@ def process_et(event):
     events = event.parameters['data'].events
     for _, (edge, ts) in events[['event', 'ts']].iterrows():
         plugin.et_callback(name, edge, ts)
-
-
-#: Plot colors of the loopbacks and microphones, in order.
-SIGNAL_COLORS = ['black', 'red', 'blue', 'orange']
-MICROPHONE_COLORS = ['pink', 'green', 'cyan', 'orange']
 
 
 def get_current_state(experiment_state, trial_state):
@@ -514,13 +510,12 @@ enamldef BehaviorManifest(ControllerManifest): manifest:
                 y_max = manifest.ir_y_max
                 save_limits = False
 
-                Looper: looper:
-                    attr colors = ['blue', 'red', 'yellow', 'orange']
+                Looper:
                     iterable = range(N_response)
 
                     ChannelPlot:
                         source_name = f'{response_name}_contact_{loop_item+1}_analog'
-                        pen_color = looper.colors[loop_item]
+                        pen_color = pick_color(loop_item)
                         label = f'Response {loop_item+1}'
 
                 ChannelPlot:
@@ -552,7 +547,7 @@ enamldef BehaviorManifest(ControllerManifest): manifest:
                         iterable = manifest.loopback_names
                         ChannelPlot:
                             source_name = loop_item
-                            pen_color = SIGNAL_COLORS[loop_index % len(SIGNAL_COLORS)]
+                            pen_color = pick_color(loop_index)
 
             Looper:
                 # One plot per microphone.
@@ -564,4 +559,4 @@ enamldef BehaviorManifest(ControllerManifest): manifest:
                     y_max = 0.05
                     ChannelPlot:
                         source_name = loop_item
-                        pen_color = MICROPHONE_COLORS[loop_index % len(MICROPHONE_COLORS)]
+                        pen_color = pick_color(loop_index)

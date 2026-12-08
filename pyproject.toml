@@ -16,6 +16,7 @@ dependencies = [
     "psiexperiment[ni,zarr]",
     "psivideo",
     "joblib",
+    "palettable",
 ]
 dynamic = ["version"]
 
